@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>SafeHer — Live</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:-apple-system,system-ui,Segoe UI,Roboto,sans-serif; background:#0B0E13; color:#F2F5F9; }
+  header { display:flex; align-items:center; gap:10px; padding:14px 16px; border-bottom:1px solid #2A3340; }
+  .dot { width:10px; height:10px; border-radius:50%; background:#FF4438; animation:p 1s infinite; }
+  @keyframes p { 50% { opacity:.3; } }
+  h1 { font-size:15px; margin:0; font-weight:600; }
+  .sub { font-size:12px; color:#9AA4B2; }
+  #wrap { display:grid; grid-template-rows:auto 1fr; height:calc(100vh - 56px); }
+  #cam { position:relative; background:#000; min-height:38vh; display:flex; align-items:center; justify-content:center; }
+  #cam img { width:100%; height:100%; object-fit:contain; }
+  #camMsg { position:absolute; color:#9AA4B2; font-size:13px; padding:0 20px; text-align:center; }
+  #map { width:100%; height:100%; }
+  .badge { position:absolute; top:10px; left:10px; background:rgba(0,0,0,.5); padding:5px 10px; border-radius:999px; font-size:12px; font-weight:600; z-index:500; }
+  #ended { display:none; padding:16px; text-align:center; }
+  #ended a { color:#38BDF8; font-weight:600; }
+  .pill { display:inline-block; background:#161B24; border:1px solid #2A3340; border-radius:999px; padding:8px 14px; margin-top:8px; }
+</style></head>
+<body>
+<header>
+  <span class="dot" id="live"></span>
+  <div><h1 id="ttl">Live emergency</h1><div class="sub" id="st">Connecting…</div></div>
+</header>
+<div id="wrap">
+  <div id="cam"><div id="camMsg">Waiting for live camera…</div><img id="frame" alt=""></div>
+  <div style="position:relative"><div id="map"></div><div class="badge" id="loc">Locating…</div></div>
+</div>
+<div id="ended">
+  <div>This emergency session has ended.</div>
+  <div id="rec"></div>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+(function(){
+  // The viewer is a static page (GitHub Pages) so browsers actually RENDER it — Supabase's
+  // shared domain force-serves function HTML as text/plain. The page pulls its config as
+  // JSON from the `w` edge function (JSON is not rewritten), then subscribes to Realtime.
+  var FUNCTIONS_BASE = "https://iivezmjmlcrdboivrfwk.supabase.co/functions/v1";
+  var token = new URLSearchParams(location.search).get("t") || "";
+
+  function setEndedEarly(msg){
+    document.getElementById("live").style.background = "#636E7E";
+    document.getElementById("st").textContent = msg;
+    document.getElementById("wrap").style.display = "none";
+    document.getElementById("ended").style.display = "block";
+    document.getElementById("rec").innerHTML = '<div class="sub">No footage was saved.</div>';
+  }
+
+  if (!token) { setEndedEarly("This link is invalid."); return; }
+
+  fetch(FUNCTIONS_BASE + "/w?t=" + encodeURIComponent(token), { cache: "no-store" })
+    .then(function(r){ return r.json(); })
+    .then(function(CFG){ boot(CFG); })
+    .catch(function(){
+      document.getElementById("st").textContent = "Can’t reach the server — retrying…";
+      setTimeout(function(){ location.reload(); }, 4000);
+    });
+
+  function boot(CFG){
+    document.getElementById("ttl").textContent = CFG.title || "Live emergency";
+    if (CFG.status === "notfound") { setEnded("This link is invalid.", null); return; }
+    if (CFG.status === "expired")  { setEnded("This link has expired.", null); return; }
+
+    var map = L.map("map", { zoomControl:false, attributionControl:false }).setView([20,0], 2);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom:19 }).addTo(map);
+    var marker = null;
+
+    function setLoc(lat, lng) {
+      var ll = [lat, lng];
+      if (!marker) { marker = L.marker(ll).addTo(map); map.setView(ll, 16); }
+      else { marker.setLatLng(ll); map.panTo(ll); }
+      document.getElementById("loc").textContent = lat.toFixed(5) + ", " + lng.toFixed(5);
+    }
+    function setFrame(b64) {
+      if (!b64 || b64.length > 200000) return;   // guard against oversized/garbage frames
+      var img = document.getElementById("frame");
+      img.src = "data:image/jpeg;base64," + b64;
+      document.getElementById("camMsg").style.display = "none";
+    }
+    // Segments (independently-uploaded .mov objects) are the real evidence; the legacy
+    // single recUrl is offered only when no segments exist.
+    function renderSaved(recUrl) {
+      var rec = document.getElementById("rec");
+      var segs = (CFG.segments || []).slice();
+      if (segs.length) {
+        var html = '<video id="player" controls playsinline style="width:100%;max-width:520px;border-radius:12px;background:#000"></video>'
+          + '<div class="sub" style="margin-top:8px">' + segs.length + ' segment' + (segs.length === 1 ? '' : 's') + ' saved'
+          + (CFG.status !== "ended" ? ' so far' : '') + '</div>';
+        rec.innerHTML = html;
+        var v = document.getElementById("player");
+        var i = 0;
+        function play(idx){ if (idx >= segs.length) return; v.src = segs[idx]; v.play().catch(function(){}); }
+        v.addEventListener("ended", function(){ i++; if (i < segs.length) play(i); });
+        play(0);
+      } else if (recUrl) {
+        rec.innerHTML = '<a class="pill" href="' + recUrl + '">▶ Watch the saved recording</a>';
+      } else {
+        rec.innerHTML = '<div class="sub">No footage was saved.</div>';
+      }
+    }
+    function setEnded(msg, recUrl) {
+      document.getElementById("live").style.background = "#636E7E";
+      document.getElementById("st").textContent = msg || "Session ended";
+      document.getElementById("wrap").style.display = "none";
+      document.getElementById("ended").style.display = "block";
+      renderSaved(recUrl);
+    }
+
+    if (CFG.status === "ended") { setEnded("This emergency session has ended.", CFG.recordingUrl); return; }
+
+    var supa = supabase.createClient(CFG.url, CFG.anon);
+    var ch = supa.channel(CFG.channel, { config: { broadcast: { self: false } } });
+    ch.on("broadcast", { event:"loc" },   function(m){ setLoc(m.payload.lat, m.payload.lng); })
+      .on("broadcast", { event:"frame" }, function(m){ setFrame(m.payload.jpg); })
+      .on("broadcast", { event:"status" }, function(m){
+          if (m.payload.status === "ended") {
+            ch.unsubscribe();
+            // Reload so the server re-lists & signs the FINAL set of saved segments.
+            setTimeout(function(){ location.reload(); }, 1200);
+            setEnded("This emergency session has ended.", m.payload.recordingUrl);
+          }
+      })
+      .subscribe(function(s){ if (s === "SUBSCRIBED") document.getElementById("st").textContent = "Live · watching now"; });
+  }
+})();
+</script>
+</body></html>
